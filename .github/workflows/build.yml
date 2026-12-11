@@ -1,32 +1,39 @@
 name: Build
 
-on: [workflow_dispatch, push, pull_request]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout Repository
+      - name: Check out source
         uses: actions/checkout@v4
-
-      - name: Setup Java
-        run: echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
-
-      - name: Loom Cache
-        uses: actions/cache@v4
+      - name: Set up Java
+        uses: actions/setup-java@v4
         with:
-          path: "**/.gradle/loom-cache"
-          key: "${{ runner.os }}-gradle-${{ hashFiles('**/libs.versions.*', '**/*.gradle*', '**/gradle-wrapper.properties') }}"
-          restore-keys: "${{ runner.os }}-gradle-"
-
-      - name: Setup Gradle
+          distribution: temurin
+          java-version: 25
+          cache: gradle
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+      - name: Build all production variants
+        run: ./gradlew --no-daemon clean build
+      - name: Validate production mod jars
+        run: python3 .github/scripts/collect-production-jars.py
+      - name: Upload validated mod jars
+        uses: actions/upload-artifact@v4
         with:
-          gradle-home-cache-cleanup: true
-          cache-disabled: false
-          cache-read-only: false
-
-      - name: Build & Publish to Maven
-        env:
-          MAVEN_TOKEN: ${{ secrets.MAVEN_TOKEN }}
-        run: ./gradlew build publish
+          name: production-mod-jars
+          path: release-artifacts/*.jar
+          if-no-files-found: error
+          retention-days: 14
