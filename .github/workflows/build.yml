@@ -47,9 +47,28 @@ jobs:
           unzip -jo .local-deps/create-adapted-26.1.2-1.31-public-external-assets.jar 'META-INF/jarjar/catnip-neoforge-1.0.99999+mc26.1.2.jar' -d .local-deps
           unzip -jo .local-deps/create-adapted-26.1.2-1.31-public-external-assets.jar 'META-INF/jarjar/flywheel-neoforge-26.1-1.0.6.jar' -d .local-deps
           unzip -jo .local-deps/create-adapted-26.1.2-1.31-public-external-assets.jar 'META-INF/jarjar/net.createmod.ponder.ponder-neoforge-1.0.99999+mc26.1.2.jar' -d .local-deps
+      - name: Verify Create Adapted compile input and Gradle classpath
+        working-directory: port-26.1.2
+        run: |
+          CREATE_ADAPTED_JAR="$GITHUB_WORKSPACE/port-26.1.2/.local-deps/create-adapted-26.1.2-1.31-public-external-assets.jar"
+          test -s "$CREATE_ADAPTED_JAR"
+          jar tf "$CREATE_ADAPTED_JAR" | grep -Fx 'com/simibubi/create/AllBlocks.class'
+          cat > "$RUNNER_TEMP/print-ci-classpath.init.gradle" <<'EOF'
+          gradle.projectsEvaluated {
+              rootProject.tasks.register('printCiCompileClasspath') {
+                  doLast {
+                      rootProject.tasks.named('compileJava').get().classpath.files.sort { it.absolutePath }.each {
+                          println "CI_COMPILE_CLASSPATH_ENTRY=${it.absolutePath}"
+                      }
+                  }
+              }
+          }
+          EOF
+          ./gradlew --no-daemon -PcreateAdaptedJar="$CREATE_ADAPTED_JAR" --init-script "$RUNNER_TEMP/print-ci-classpath.init.gradle" printCiCompileClasspath --console=plain | tee "$RUNNER_TEMP/compile-classpath.txt"
+          grep -F 'create-adapted-26.1.2-1.31-public-external-assets.jar' "$RUNNER_TEMP/compile-classpath.txt"
       - name: Build native 26.1.2 production project
         working-directory: port-26.1.2
-        run: ./gradlew --no-daemon -PcreateAdaptedJar=.local-deps/create-adapted-26.1.2-1.31-public-external-assets.jar clean build --console=plain
+        run: ./gradlew --no-daemon -PcreateAdaptedJar="$GITHUB_WORKSPACE/port-26.1.2/.local-deps/create-adapted-26.1.2-1.31-public-external-assets.jar" clean build --console=plain
       - name: Validate production mod jars
         run: python3 .github/scripts/collect-production-jars.py
       - name: Upload validated mod jars
