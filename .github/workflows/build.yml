@@ -55,9 +55,10 @@ jobs:
           jar tf "$CREATE_ADAPTED_JAR" | grep -Fx 'com/simibubi/create/AllBlocks.class'
           cat > "$RUNNER_TEMP/print-ci-classpath.init.gradle" <<'EOF'
           gradle.projectsEvaluated {
-              rootProject.tasks.register('printCiCompileClasspath') {
+              def ciRoot = gradle.rootProject
+              ciRoot.tasks.register('printCiCompileClasspath') {
                   doLast {
-                      rootProject.tasks.named('compileJava').get().classpath.files.sort { it.absolutePath }.each {
+                      ciRoot.tasks.named('compileJava').get().classpath.files.sort { it.absolutePath }.each {
                           println "CI_COMPILE_CLASSPATH_ENTRY=${it.absolutePath}"
                       }
                   }
