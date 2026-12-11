@@ -43,6 +43,14 @@ jobs:
           unzip -jo port-26.1.2/.local-deps/create-adapted-26.1.2-1.31-public-external-assets.jar 'META-INF/jarjar/catnip-neoforge-1.0.99999+mc26.1.2.jar' -d port-26.1.2/.local-deps
           unzip -jo port-26.1.2/.local-deps/create-adapted-26.1.2-1.31-public-external-assets.jar 'META-INF/jarjar/flywheel-neoforge-26.1-1.0.6.jar' -d port-26.1.2/.local-deps
           unzip -jo port-26.1.2/.local-deps/create-adapted-26.1.2-1.31-public-external-assets.jar 'META-INF/jarjar/net.createmod.ponder.ponder-neoforge-1.0.99999+mc26.1.2.jar' -d port-26.1.2/.local-deps
+      - name: Fetch pinned public JEI and Voice Chat compile APIs
+        run: |
+          curl --fail --location --retry 3 https://www.curseforge.com/api/v1/mods/238222/files/9205181/download --output port-26.1.2/.local-deps/jei-26.1.2-neoforge-29.47.0.111.jar
+          echo "06365155a29b06199aa2160489349948cb44072d335125e5f0a5003dcb76c386  port-26.1.2/.local-deps/jei-26.1.2-neoforge-29.47.0.111.jar" | sha256sum --check
+          curl --fail --location --retry 3 'https://cdn.modrinth.com/data/9eGKb6K1/versions/1ynyCYwE/voicechat-neoforge-2.6.25%2B26.1.2.jar' --output 'port-26.1.2/.local-deps/voicechat-neoforge-2.6.25+26.1.2.jar'
+          echo "11276220d9c678c58114a9383babcbba75422f2541281a0c72dec4d1575413b4ec4c381e0d59f14a2e8527584e1c077a1926f8e70fe92113d7f77ffd46220c24  port-26.1.2/.local-deps/voicechat-neoforge-2.6.25+26.1.2.jar" | sha512sum --check
+          unzip -t port-26.1.2/.local-deps/jei-26.1.2-neoforge-29.47.0.111.jar
+          unzip -t 'port-26.1.2/.local-deps/voicechat-neoforge-2.6.25+26.1.2.jar'
       - name: Verify Create Adapted compile input and Gradle classpath
         working-directory: port-26.1.2
         run: |
