@@ -1,0 +1,13 @@
+{
+  "pack": {
+    "description": "Create: Steam 'n' Rails \u2014 unofficial 26.1.2 port",
+    "min_format": [
+      84,
+      0
+    ],
+    "max_format": [
+      101,
+      1
+    ]
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "layers": {
+    "humanoid": [
+      {
+        "texture": "railways:conductor_cap/light_gray"
+      }
+    ],
+    "humanoid_baby": [
+      {
+        "texture": "railways:conductor_cap/light_gray"
+      }
+    ]
+  }
+}

@@ -1,0 +1,147 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+
+// Preserve upstream generated assets while translating their serialized game formats.
+class RailwaysResourceMigration {
+    static Object ingredient(Object value) {
+        if (value instanceof List) return ['neoforge:ingredient_type': 'neoforge:compound', children: value.collect { ingredient(it) }]
+        if (!(value instanceof Map)) return value
+        if (value.containsKey('fluid') || value.containsKey('fluidTag')) {
+            def id = value.fluid ?: '#' + value.fluidTag
+            def amount = value.containsKey('railways:amount')
+                    ? Math.floor((value['railways:amount'] as double) * 1000D / (value['railways:amount:unit'] as double)) as int
+                    : value.amount
+            def fluid = value.containsKey('nbt')
+                    ? ['neoforge:ingredient_type': 'neoforge:components', fluids: id, components: ['minecraft:custom_data': value.nbt]] : id
+            return [ingredient: fluid, amount: amount]
+        }
+        if (value.keySet() == ['item'] as Set) return value.item
+        if (value.keySet() == ['tag'] as Set) return '#' + value.tag
+        return value
+    }
+
+    static Map result(Map value) {
+        def result = new LinkedHashMap(value)
+        if (result.containsKey('item')) result.id = result.remove('item')
+        if (result.containsKey('fluid')) result.id = result.remove('fluid')
+        if (result.containsKey('railways:amount')) {
+            result.amount = Math.floor((result.remove('railways:amount') as double) * 1000D / (result.remove('railways:amount:unit') as double)) as int
+        }
+        if (result.containsKey('nbt')) result.components = ['minecraft:custom_data': result.remove('nbt')]
+        return result
+    }
+
+    static Object condition(Object value) {
+        if (value instanceof List) return value.collect { condition(it) }
+        if (!(value instanceof Map)) return value
+        return value.collectEntries { key, child -> [(key): child instanceof String && child.startsWith('forge:') ? 'neoforge:' + child.substring(6) : condition(child)] }
+    }
+
+    static Map recipe(Map source) {
+        def value = new LinkedHashMap(source)
+        value.remove('fabric:load_conditions')
+        if (value.containsKey('conditions')) value['neoforge:conditions'] = condition(value.remove('conditions'))
+        if (value.containsKey('ingredient')) value.ingredient = ingredient(value.ingredient)
+        if (value.containsKey('ingredients')) value.ingredients = value.ingredients.collect { ingredient(it) }
+        if (value.containsKey('key')) value.key = value.key.collectEntries { k, v -> [(k): ingredient(v)] }
+        if (value.result instanceof Map) value.result = result(value.result)
+        else if (value.result instanceof String) {
+            value.result = [id: value.result, count: value.containsKey('count') ? value.remove('count') : 1]
+        }
+        if (value.results instanceof List) value.results = value.results.collect { result(it) }
+        if (value.containsKey('transitionalItem')) value.transitional_item = result(value.remove('transitionalItem'))
+        if (value.containsKey('sequence')) value.sequence = value.sequence.collect { recipe(it) }
+        if (value.containsKey('processingTime')) value.processing_time = value.remove('processingTime')
+        if (value.containsKey('heatRequirement')) value.heat_requirement = value.remove('heatRequirement')
+        if (value.containsKey('acceptMirrored')) value.accept_mirrored = value.remove('acceptMirrored')
+        return value
+    }
+
+    static Object tagReferences(Object value) {
+        if (value instanceof String) {
+            def normalized = value.startsWith('#forge:') ? '#c:' + value.substring(7) : value
+            return normalized in ['#c:colorless_glass', '#c:glass/colorless'] ? '#c:glass_blocks/colorless' : normalized
+        }
+        if (value instanceof List) return value.collect { tagReferences(it) }
+        if (value instanceof Map) return value.collectEntries { key, child -> [(key): tagReferences(child)] }
+        return value
+    }
+
+    static String resourcePath(String path) {
+        if (!path.startsWith('data/')) return path
+        return path.replace('data/forge/tags/', 'data/c/tags/').replace('/recipes/', '/recipe/').replace('/loot_tables/', '/loot_table/')
+                .replace('/advancements/', '/advancement/').replace('/structures/', '/structure/')
+                .replace('/tags/items/', '/tags/item/').replace('/tags/blocks/', '/tags/block/')
+                .replace('/tags/fluids/', '/tags/fluid/').replace('/tags/entity_types/', '/tags/entity_type/')
+    }
+
+    static Object loot(Object value) {
+        if (value instanceof List) return value.collect { loot(it) }
+        if (!(value instanceof Map)) return value
+        if (value.type == 'minecraft:item' && value.name == 'minecraft:air') return [type: 'minecraft:empty']
+        return value.collectEntries { k, child -> [(k): loot(child)] }
+    }
+
+    static Object modelLoaders(Object value) {
+        if (value instanceof List) return value.collect { modelLoaders(it) }
+        if (!(value instanceof Map)) return value
+        return value.collectEntries { key, child ->
+            [(key): key == 'loader' && child instanceof String && child.startsWith('forge:')
+                ? 'neoforge:' + child.substring(6) : modelLoaders(child)]
+        }
+    }
+
+    static Map migrate(String path, Map value) {
+        if (path.startsWith('assets/') && path.contains('/models/')) return modelLoaders(value)
+        if (path.startsWith('data/') && path.contains('/loot_table/')) return loot(value)
+        if (path.startsWith('data/') && path.contains('/recipe/')) return recipe(value)
+        if (path.startsWith('data/') && path.contains('/advancement/')) {
+            if (value.display?.icon instanceof Map) value.display.icon = result(value.display.icon)
+        }
+        return value
+    }
+}
+
+def upstreamResourceRoots = files('../common/src/main/resources', '../forge/src/main/resources', '../common/src/generated/resources', 'src/main/resources')
+def migratedResources = layout.buildDirectory.dir('generated/ported-resources')
+tasks.register('migratePortResources') {
+    inputs.files(upstreamResourceRoots)
+    inputs.file('resource-migration.gradle')
+    outputs.dir(migratedResources)
+    doLast {
+        def output = migratedResources.get().asFile
+        delete output
+        output.mkdirs()
+        def slurper = new JsonSlurper()
+        upstreamResourceRoots.files.each { root ->
+            fileTree(root).files.each { input ->
+                String relative = root.toPath().relativize(input.toPath()).toString().replace(File.separatorChar, '/' as char)
+                if (relative in ['META-INF/mods.toml', 'railways.accesswidener']) return
+                String path = RailwaysResourceMigration.resourcePath(relative)
+                def destination = new File(output, path)
+                destination.parentFile.mkdirs()
+                if (path.endsWith('.json')) {
+                    def value = RailwaysResourceMigration.tagReferences(slurper.parse(input))
+                    if (path.startsWith('data/') && path.contains('/tags/') && destination.exists() && value instanceof Map) {
+                        def previous = slurper.parse(destination)
+                        value.values = ((previous.values ?: []) + (value.values ?: [])).unique()
+                    }
+                    destination.text = JsonOutput.prettyPrint(JsonOutput.toJson(value instanceof Map ? RailwaysResourceMigration.migrate(path, value) : value)) + '\n'
+                } else {
+                    destination.bytes = input.bytes
+                }
+            }
+        }
+        def models = new File(output, 'assets/railways/models/item')
+        fileTree(models).matching { include '**/*.json' }.files.each { model ->
+            def relative = models.toPath().relativize(model.toPath()).toString().replace(File.separatorChar, '/' as char)
+            def item = new File(output, 'assets/railways/items/' + relative)
+            if (!item.exists()) {
+                item.parentFile.mkdirs()
+                item.text = JsonOutput.prettyPrint(JsonOutput.toJson([model: [type: 'minecraft:model', model: 'railways:item/' + relative.substring(0, relative.length() - 5)]])) + '\n'
+            }
+        }
+    }
+}
+sourceSets.main.resources.setSrcDirs([migratedResources])
+tasks.named('processResources') { dependsOn 'migratePortResources' }

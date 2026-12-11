@@ -1,0 +1,157 @@
+// The runtime uses migrated, checked-in assets. Keep legacy generator sources in the
+// repository while omitting their build-time callbacks from this target's classes.
+// Native chunk layers derive from each quad's material transparency; legacy addLayer
+// registrations target the removed RenderType terrain pipeline and are not used.
+class RailwaysRuntimeSources {
+    static int close(String source, int start, char open, char close) {
+        int depth = 1
+        char quote = (char) 0
+        boolean escaped = false, lineComment = false, blockComment = false
+        for (int i = start; i < source.length(); i++) {
+            char c = source.charAt(i)
+            char next = i + 1 < source.length() ? source.charAt(i + 1) : (char) 0
+            if (lineComment) { if (c == '\n') lineComment = false; continue }
+            if (blockComment) { if (c == '*' && next == '/') { blockComment = false; i++ }; continue }
+            if (quote != (char) 0) {
+                if (escaped) escaped = false
+                else if (c == '\\') escaped = true
+                else if (c == quote) quote = (char) 0
+                continue
+            }
+            if (c == '/' && next == '/') { lineComment = true; i++; continue }
+            if (c == '/' && next == '*') { blockComment = true; i++; continue }
+            if (c == '"' || c == '\'') { quote = c; continue }
+            if (c == open) depth++
+            if (c == close && --depth == 0) return i
+        }
+        throw new IllegalArgumentException('Unclosed source region')
+    }
+    static String blank(String value) { return '\n' * value.count('\n') }
+    static String removeMethod(String source, String name) {
+        def pattern = ~/(?m)^\s*(?:public|protected|private) static [^{;]+\b${name}\([^;{]*\)\s*\{/
+        def matcher = pattern.matcher(source)
+        while (matcher.find()) {
+            int a = matcher.start(), brace = source.indexOf('{', matcher.start())
+            int b = close(source, brace + 1, '{' as char, '}' as char) + 1
+            source = source.substring(0, a) + blank(source.substring(a, b)) + source.substring(b)
+            matcher = pattern.matcher(source)
+        }
+        return source
+    }
+    static String stripCallbacks(String source) {
+        def pattern = ~/\.(?:blockstate|recipe|model|loot|addLayer)\(/
+        def matches = []
+        def matcher = pattern.matcher(source)
+        while (matcher.find()) matches.add([matcher.start(), matcher.end()])
+        int boundary = source.length()
+        matches.reverseEach { pair ->
+            int a = pair[0], start = pair[1]
+            int b = close(source, start, '(' as char, ')' as char) + 1
+            if (b <= boundary) {
+                source = source.substring(0, a) + blank(source.substring(a, b)) + source.substring(b)
+                boundary = a
+            }
+        }
+        return source
+    }
+    static String cleanImports(String source) {
+        def body = source.replaceAll(/(?s)\/\*.*?\*\//, '').replaceAll(/(?m)\/\/[^\n]*/, '').replaceAll(/(?m)^import [^;]+;\s*/, '')
+        return source.replaceAll(/(?m)^import (?:static )?([\w.]+);[^\n]*/) { full, name ->
+            def simple = name.substring(name.lastIndexOf('.') + 1)
+            return (body =~ /\b${simple}\b/).find() ? full : ''
+        }
+    }
+    static String migrate(String path, String source) {
+        if (path.endsWith('/Railways.java')) source = removeMethod(source, 'gatherData')
+        if (path.endsWith('/CommonTag.java')) {
+            // Instance methods only used by the legacy data generator.
+            for (String name : ['generateBoth', 'generateCommon']) {
+                def matcher = (~/(?m)^\s*public CommonTag<T> ${name}\([^;{]+\)\s*\{/).matcher(source)
+                if (matcher.find()) {
+                    int a = matcher.start(), brace = source.indexOf('{', a)
+                    int b = close(source, brace + 1, '{' as char, '}' as char) + 1
+                    source = source.substring(0, a) + blank(source.substring(a, b)) + source.substring(b)
+                }
+            }
+        }
+        if (path.endsWith('/TrackCompatUtils.java')) {
+            int a = source.indexOf('        addOptionalTag(')
+            int b = source.indexOf('        return REGISTRATE.block', a)
+            if (a >= 0 && b > a) source = source.substring(0, a) + blank(source.substring(a, b)) + source.substring(b)
+        }
+        if (path.endsWith('/CRBlocks.java') || path.contains('/compat/tracks/')) {
+            source = source.replace('BuilderTransformers.defaultSmokeStack(variant, rotType)', 'null')
+            for (String generator : ['CustomTrackBlockStateGenerator', 'MonorailBlockStateGenerator']) {
+                String call = generator + '.create('
+                int start = source.indexOf(call)
+                while (start >= 0) {
+                    int end = close(source, start + call.length(), '(' as char, ')' as char) + 1
+                    if (!source.substring(end).startsWith('::generate')) throw new IllegalArgumentException('Unexpected generator use')
+                    end += '::generate'.length()
+                    source = source.substring(0, start) + 'null' + blank(source.substring(start, end)) + source.substring(end)
+                    start = source.indexOf(call, start + 4)
+                }
+            }
+        }
+        if (path.endsWith('/CRPalettes.java')) {
+            source = source.replaceAll(/(?m)^\s*EmiRecipeDefaultsGen\.TAG_DEFAULTS\.put\([^\n]+\);/) { blank(it) }
+        }
+        if (path.endsWith('/BlockStateBlockItemGroup.java') || path.contains('/registry/') || path.contains('/compat/tracks/') || path.endsWith('/BuilderTransformers.java') || path.endsWith('/BuilderTransformersImpl.java')) {
+            source = stripCallbacks(source)
+        }
+        if (path.endsWith('/BuilderTransformers.java') || path.endsWith('/BuilderTransformersImpl.java')) {
+            source = removeMethod(source, 'defaultSmokeStack')
+            source = removeMethod(source, 'variableSmokeStack')
+            source = removeMethod(source, 'axisBlock')
+            // The folding-door callback only emits extra model files; those files are packaged already.
+            def folding = (~/public static [^{;]+\blocometalFoldingDoorBlockState\([^;{]*\)\s*\{/).matcher(source)
+            if (folding.find()) {
+                int brace = source.indexOf('{', folding.start())
+                int end = close(source, brace + 1, '{' as char, '}' as char)
+                String body = source.substring(brace + 1, end)
+                source = source.substring(0, brace + 1) + ' return locometalSlidingDoorBlockState(color, type);' + blank(body) + source.substring(end)
+            }
+        }
+        return cleanImports(source)
+    }
+}
+
+def runtimeSources = layout.buildDirectory.dir('generated/runtime-sources')
+tasks.register('prepareRuntimeSources') {
+    inputs.files(fileTree('../common/src/main/java'), fileTree('../forge/src/main/java'))
+    inputs.file('runtime-sources.gradle')
+    inputs.property('portVersion', project.version.toString())
+    outputs.dir(runtimeSources)
+    doLast {
+        def output = runtimeSources.get().asFile
+        delete output
+        output.mkdirs()
+        for (String sourceRoot : ['../common/src/main/java', '../forge/src/main/java']) {
+            def root = file(sourceRoot)
+            fileTree(root).matching { include '**/*.java' }.files.each { input ->
+                String path = root.toPath().relativize(input.toPath()).toString().replace(File.separatorChar, '/' as char)
+                if (path.contains('/base/data/') && !path.endsWith('/BuilderTransformers.java') && !path.endsWith('/BuilderTransformersImpl.java')) return
+                if (path.endsWith('/CustomTrackBlockStateGenerator.java') || path.endsWith('/MonorailBlockStateGenerator.java')
+                        || path.endsWith('/CustomTrackBlockStateGeneratorImpl.java') || path.endsWith('/MonorailBlockStateGeneratorImpl.java')
+                        || path.endsWith('/BoilerGenerator.java') || path.endsWith('/BoilerGeneratorImpl.java')) return
+                def destination = new File(output, path)
+                destination.parentFile.mkdirs()
+                destination.text = RailwaysRuntimeSources.migrate(path, input.getText('UTF-8'))
+            }
+        }
+        def buildInfo = new File(output, 'com/railwayteam/railways/RailwaysBuildInfo.java')
+        buildInfo.parentFile.mkdirs()
+        buildInfo.text = """package com.railwayteam.railways;
+public final class RailwaysBuildInfo {
+    private RailwaysBuildInfo() {}
+    public static final String VERSION = "${project.version}";
+    public static final String GIT_COMMIT = "uncommitted-port";
+    public static final boolean INCLUDE_DEV_COMMANDS = false;
+}
+"""
+    }
+}
+tasks.named('compileJava') {
+    dependsOn 'prepareRuntimeSources'
+    setSource(fileTree(runtimeSources))
+}

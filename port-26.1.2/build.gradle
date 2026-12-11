@@ -1,0 +1,127 @@
+plugins { id 'java'; id 'net.neoforged.moddev' version '2.0.140' }
+version = '1.7.3-port26.1.2-SNAPSHOT'
+group = 'com.railwayteam.railways'
+base { archivesName = 'railways' }
+java { toolchain.languageVersion = JavaLanguageVersion.of(25) }
+neoForge {
+    version = '26.1.2.122'
+    accessTransformers = files('src/main/resources/META-INF/accesstransformer.cfg')
+    runs {
+        server {
+            server()
+            gameDirectory = layout.projectDirectory.dir('.local/test-server-26.1.2')
+            jvmArguments.addAll(['-Xms512M', '-Xmx1536M'])
+            programArgument '--nogui'
+        }
+        client {
+            client()
+            gameDirectory = layout.projectDirectory.dir('.local/test-client-26.1.2')
+            if (providers.gradleProperty('portQuickPlayWorld').isPresent()) {
+                programArguments.addAll(['--quickPlaySingleplayer', providers.gradleProperty('portQuickPlayWorld').get()])
+            }
+            jvmArguments.addAll(['-Xms512M', '-Xmx1536M'])
+        }
+    }
+    mods { railways { sourceSet(sourceSets.main) } }
+
+}
+repositories { mavenCentral(); maven { url='https://maven.fabricmc.net' }; maven { url='https://maven.architectury.dev' } }
+def adaptedJar = providers.gradleProperty('createAdaptedJar')
+if (!adaptedJar.present) throw new GradleException('Supply -PcreateAdaptedJar=<Create Adapted jar>')
+dependencies { compileOnly files(adaptedJar.get()); compileOnly fileTree(dir: '.local-deps', include: ['*.jar']); compileOnly 'dev.architectury:architectury-injectables:1.0.13'; compileOnly 'net.fabricmc:fabric-loader:0.17.2'; compileOnly 'dev.architectury:architectury:9.2.14' }
+// Runtime dependencies are confined to the disposable local verification instances.
+dependencies {
+    runtimeOnly files(adaptedJar.get())
+    runtimeOnly fileTree(dir: '.local-deps', include: ['Registrate-*.jar', 'catnip-*.jar', 'flywheel-*.jar', '*ponder-*.jar'])
+    if (providers.gradleProperty('portOptionalMods').isPresent())
+        runtimeOnly fileTree(dir: '.local-deps', include: ['jei-*.jar', 'voicechat-*.jar'])
+}
+sourceSets.main { java.srcDirs=['../common/src/main/java','../forge/src/main/java']; resources.srcDirs=['../common/src/main/resources','../forge/src/main/resources','../common/src/generated/resources','src/main/resources'] }
+tasks.withType(JavaCompile).configureEach { options.compilerArgs += ['-Xmaxerrs','10000','-Xmaxwarns','10'] }
+
+// Use the current loader metadata; legacy Forge metadata is not a NeoForge descriptor.
+tasks.named('processResources') {
+    exclude 'META-INF/mods.toml'
+    exclude 'railways.accesswidener'
+}
+tasks.named('jar') {
+    from('../LICENSE')
+    from('../LICENSE.md')
+    from('../licenses') { into 'licenses' }
+}
+
+// Focused checks compile production codec/NBT code without compiling the unfinished mod.
+tasks.register('compileCorePortChecks', JavaCompile) {
+    source = files('../common/src/main/java/com/railwayteam/railways/util/HandcarSyncCodec.java',
+            '../common/src/main/java/com/railwayteam/railways/util/NbtCompat.java',
+            '../common/src/main/java/com/railwayteam/railways/util/VoxelShaperCodec.java',
+            '../common/src/main/java/com/railwayteam/railways/mixin_interfaces/IHandcarTrain.java',
+            '../common/src/main/java/com/railwayteam/railways/mixin/MixinTrainPacket.java',
+            'src/portChecks/java/portchecks/CorePortChecks.java',
+            'src/portChecks/java/com/railwayteam/railways/content/moving_bes/GuiBlockLevelAccess.java',
+            'src/portChecks/java/com/railwayteam/railways/content/moving_bes/GuiBlockUtils.java',
+            '../forge/src/main/java/com/railwayteam/railways/forge/asm/ContainerLevelAccessASM.java',
+            '../common/src/main/java/com/railwayteam/railways/client/VertexRecorder.java',
+            '../common/src/main/java/com/railwayteam/railways/util/InteractionCompat.java',
+            '../common/src/main/java/com/railwayteam/railways/client/QuadCropGeometry.java',
+            '../common/src/main/java/com/railwayteam/railways/client/PortSuperBuffer.java',
+            '../common/src/main/java/com/railwayteam/railways/client/TrackSlopeTransform.java')
+    classpath = sourceSets.main.compileClasspath
+    destinationDirectory = layout.buildDirectory.dir('port-checks/classes')
+    javaCompiler = javaToolchains.compilerFor { languageVersion = JavaLanguageVersion.of(25) }
+}
+tasks.register('verifyCorePort', JavaExec) {
+    dependsOn 'compileCorePortChecks'
+    classpath = files(layout.buildDirectory.dir('port-checks/classes')) + sourceSets.main.compileClasspath
+    mainClass = 'portchecks.CorePortChecks'
+    systemProperty 'railways.portAssets', file('src/main/resources/assets/railways').absolutePath
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+}
+
+apply from: 'resource-migration.gradle'
+
+// Compile native casing geometry against the current game and Flywheel APIs.
+tasks.register('verifyNativeModels', JavaCompile) {
+    source = files('../common/src/main/java/com/railwayteam/railways/content/custom_tracks/casing/SpriteCopyingBakedModel.java',
+            '../common/src/main/java/com/railwayteam/railways/content/custom_tracks/casing/RuntimeFakePartialModel.java',
+            '../common/src/main/java/com/railwayteam/railways/mixin/client/AccessorPartialModel.java',
+            '../common/src/main/java/com/railwayteam/railways/client/PortCachedPartials.java',
+            '../common/src/main/java/com/railwayteam/railways/client/PortQuadTransforms.java',
+            '../common/src/main/java/com/railwayteam/railways/client/NativeTrackModel.java',
+            '../common/src/main/java/com/railwayteam/railways/client/QuadCropGeometry.java',
+            '../common/src/main/java/com/railwayteam/railways/client/PortSuperBuffer.java',
+            '../common/src/main/java/com/railwayteam/railways/client/TrackSlopeTransform.java',
+            '../common/src/main/java/com/railwayteam/railways/mixin_interfaces/IGenericCrossingTrackBE.java',
+            '../forge/src/main/java/com/railwayteam/railways/content/custom_tracks/generic_crossing/forge/GenericCrossingModel.java')
+    classpath = sourceSets.main.compileClasspath
+    destinationDirectory = layout.buildDirectory.dir('port-checks/native-models')
+    javaCompiler = javaToolchains.compilerFor { languageVersion = JavaLanguageVersion.of(25) }
+}
+
+// Verify the new screen/input and picture-in-picture API integration independently.
+tasks.register('verifyNativeUi', JavaCompile) {
+    source = files('../common/src/main/java/com/railwayteam/railways/client/RailwaysScreen.java',
+            '../common/src/main/java/com/railwayteam/railways/client/BogeyPreview.java')
+    classpath = sourceSets.main.compileClasspath
+    destinationDirectory = layout.buildDirectory.dir('port-checks/native-ui')
+    javaCompiler = javaToolchains.compilerFor { languageVersion = JavaLanguageVersion.of(25) }
+}
+
+apply from: 'runtime-sources.gradle'
+
+tasks.register('verifyModelRegistration', JavaCompile) {
+    source = files('../common/src/main/java/com/railwayteam/railways/registry/PortModelRegistration.java',
+            '../common/src/main/java/com/railwayteam/railways/client/NativeModelHooks.java')
+    classpath = sourceSets.main.compileClasspath
+    destinationDirectory = layout.buildDirectory.dir('port-checks/model-registration')
+    javaCompiler = javaToolchains.compilerFor { languageVersion = JavaLanguageVersion.of(25) }
+}
+
+tasks.register('verifyBlockEntityBridge', JavaCompile) {
+    source = files('../common/src/main/java/com/railwayteam/railways/client/VertexRecorder.java',
+            '../common/src/main/java/com/railwayteam/railways/client/CapturedRenderBuffers.java',
+            '../common/src/main/java/com/railwayteam/railways/client/RailwaysBlockEntityRenderer.java')
+    classpath = sourceSets.main.compileClasspath
+    destinationDirectory = layout.buildDirectory.dir('port-checks/block-entity-bridge')
+    javaCompiler = javaToolchains.compilerFor { languageVersion = JavaLanguageVersion.of(25) }
+}
