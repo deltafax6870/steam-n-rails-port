@@ -92,7 +92,20 @@ class RailwaysResourceMigration {
     }
 
     static Map migrate(String path, Map value) {
-        if (path.startsWith('assets/') && path.contains('/models/')) return modelLoaders(value)
+        if (path.startsWith('assets/') && path.contains('/models/')) {
+            value = modelLoaders(value)
+            if (path in ['assets/railways/models/item/conductor_cap.json', 'assets/railways/models/item/incomplete_conductor_cap.json']) {
+                // Parent templates need a valid standalone default; colored children override this slot.
+                value.textures.cap = 'railways:entity/caps/white_conductor_cap'
+            }
+            if (value.textures instanceof Map && !value.textures.containsKey('particle')) {
+                // Native model baking requires a particle slot even for authored OBJ partials.
+                // Reuse a real sampler from this model, preserving every face and material.
+                def sampler = value.textures.find { key, texture -> texture instanceof String && !texture.startsWith('#') }
+                if (sampler != null) value.textures.particle = '#' + sampler.key
+            }
+            return value
+        }
         if (path.startsWith('data/') && path.contains('/loot_table/')) return loot(value)
         if (path.startsWith('data/') && path.contains('/recipe/')) return recipe(value)
         if (path.startsWith('data/') && path.contains('/advancement/')) {
